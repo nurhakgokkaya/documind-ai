@@ -1,0 +1,135 @@
+name: Build Windows EXE
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements-desktop.txt
+
+      - name: Install desktop Python dependencies
+        run: pip install -r backend/requirements-desktop.txt
+
+      - name: Build DocuMindAI.exe with PyInstaller
+        run: pyinstaller --clean --noconfirm backend/documind.spec
+
+      - name: Smoke-test DocuMindAI.exe on Windows
+        shell: pwsh
+        run: |
+          $exePath = Resolve-Path "dist\DocuMindAI.exe"
+          $sizeMb = [Math]::Round((Get-Item $exePath).Length / 1MB, 2)
+          Write-Host "Built $exePath ($sizeMb MB)"
+
+          $smokeDb = Join-Path $env:TEMP "documind_smoke.db"
+          if (Test-Path $smokeDb) { Remove-Item $smokeDb -Force }
+
+          $env:DOCUMIND_NO_BROWSER = "1"
+          $env:DOCUMIND_PORT = "8765"
+          $env:DATABASE_URL = "sqlite:///$($smokeDb -replace '\\', '/')"
+
+          $proc = Start-Process -FilePath $exePath -PassThru -WindowStyle Hidden
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Milliseconds 500
+              if ($proc.HasExited) {
+                throw "DocuMindAI.exe exited unexpectedly with code $($proc.ExitCode)"
+              }
+              try {
+                $health = Invoke-RestMethod -Uri "http://127.0.0.1:8765/api/health" -TimeoutSec 2
+                if ($health.status -eq "ok") {
+                  $ready = $true
+                  break
+                }
+              } catch {
+                # still booting
+              }
+            }
+
+            if (-not $ready) {
+              throw "Timed out waiting for DocuMindAI.exe /api/health"
+            }
+
+            $html = (Invoke-WebRequest -Uri "http://127.0.0.1:8765/" -UseBasicParsing -TimeoutSec 5).Content
+            if ($html -notmatch "<title>DocuMind") {
+              throw "Root SPA did not return expected DocuMind title"
+            }
+
+            $sampleBody = @{ sample_id = "ai-rag-notes-tr" } | ConvertTo-Json
+            $doc = Invoke-RestMethod -Uri "http://127.0.0.1:8765/api/documents/sample" -Method Post -ContentType "application/json" -Body $sampleBody -TimeoutSec 10
+            if ($doc.chunk_count -lt 1) {
+              throw "Sample import created zero chunks"
+            }
+
+            $askBody = @{ question = "RAG nedir?"; lang = "tr" } | ConvertTo-Json
+            $answer = Invoke-RestMethod -Uri "http://127.0.0.1:8765/api/ask" -Method Post -ContentType "application/json" -Body $askBody -TimeoutSec 10
+            if (-not $answer.assistant_message.citations -or $answer.assistant_message.citations.Count -lt 1) {
+              throw "RAG Q&A returned no citations"
+            }
+
+            Write-Host "Smoke test PASSED: health OK, UI OK, sample chunks=$($doc.chunk_count), citations=$($answer.assistant_message.citations.Count)"
+          } finally {
+            if ($proc -and -not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            }
+            if (Test-Path $smokeDb) { Remove-Item $smokeDb -Force -ErrorAction SilentlyContinue }
+          }
+
+      - name: Upload DocuMindAI.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DocuMindAI-Windows
+          path: dist/DocuMindAI.exe
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $notes = @"
+          ### DocuMind AI $tag — Windows Standalone Executable
+
+          Download **DocuMindAI.exe** below and double-click to launch — no Python, Node.js, or Docker installation required. The app starts a local server and opens automatically in your default browser.
+
+          - Local data is stored under ``%LOCALAPPDATA%\DocuMindAI\documind.db``
+          - Works out of the box in **Extractive Citation Mode**
+          - Optionally add a session Gemini API key in **Settings / Yanıt Modu** for synthesized **Gemini 4** answers
+          - Close the console window (or press ``Ctrl+C``) to exit cleanly
+
+          *(Because this binary is unsigned, Windows SmartScreen may show a warning on first launch — click **More info / Ek bilgi** → **Run anyway / Yine de çalıştır**.)*
+          "@
+
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag dist/DocuMindAI.exe --clobber --repo $env:GITHUB_REPOSITORY
+          } else {
+            gh release create $tag dist/DocuMindAI.exe --title "DocuMind AI $tag (Windows .exe)" --notes $notes --repo $env:GITHUB_REPOSITORY
+          }

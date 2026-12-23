@@ -88,7 +88,11 @@ flowchart LR
 
 ## Quick Start
 
-### Option 1: Docker Compose (PostgreSQL 16 + FastAPI + React/Nginx)
+### Option 1: Windows Standalone (`.exe`) — Zero Setup
+
+Download the latest **`DocuMindAI.exe`** from [GitHub Releases](https://github.com/nurhakgokkaya/documind-ai/releases/latest) and double-click to launch — no Python, Node.js, or Docker required. It starts a local server and opens automatically in your browser.
+
+### Option 2: Docker Compose (PostgreSQL 16 + FastAPI + React/Nginx)
 
 ```bash
 cp .env.example .env
@@ -98,7 +102,7 @@ docker compose up --build
 
 Open **http://localhost:3000** (API docs available at **http://localhost:8000/docs**).
 
-### Option 2: Local Development (Zero-Setup SQLite Fallback)
+### Option 3: Local Development (Zero-Setup SQLite Fallback)
 
 **Backend:**
 ```bash

@@ -7,10 +7,12 @@ __pycache__/
 *.db
 *.sqlite3
 
-# Node / Frontend
+# Node / Frontend / Packaging
 node_modules/
 frontend/dist/
 dist/
+build/
+*.exe
 *.tsbuildinfo
 
 # Environment & Secrets

@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 import logging
+import sys
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -540,14 +541,25 @@ def ask_question(
     )
 
 
-# Optional SPA static hosting when running locally without separate Vite/Nginx server.
-_FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+def _resolve_frontend_dist() -> Path:
+    """Resolve frontend build directory in both source and PyInstaller frozen modes."""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return (Path(sys._MEIPASS) / "frontend_dist").resolve()
+    return (Path(__file__).resolve().parents[2] / "frontend" / "dist").resolve()
+
+
+# Optional SPA static hosting when running locally or as a standalone desktop executable.
+_FRONTEND_DIST = _resolve_frontend_dist()
 if _FRONTEND_DIST.is_dir():
-    app.mount("/assets", StaticFiles(directory=_FRONTEND_DIST / "assets"), name="assets")
+    if (_FRONTEND_DIST / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=_FRONTEND_DIST / "assets"), name="assets")
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def serve_spa(full_path: str):
-        candidate = (_FRONTEND_DIST / full_path).resolve()
-        if full_path and candidate.is_file() and _FRONTEND_DIST in candidate.parents:
-            return FileResponse(candidate)
+        if full_path.startswith("api/") or full_path == "api":
+            raise HTTPException(status_code=404, detail="Not Found")
+        if full_path:
+            candidate = (_FRONTEND_DIST / full_path).resolve()
+            if candidate.is_file() and candidate.is_relative_to(_FRONTEND_DIST):
+                return FileResponse(candidate)
         return FileResponse(_FRONTEND_DIST / "index.html")
